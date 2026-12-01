@@ -1,9 +1,10 @@
 import { BUTTON_ANCHORS, matchIdFromUrl, type Placement, placementFromUrl, requestMatchState } from '@/utils/faceit';
+import type { ContentScriptContext } from 'wxt/utils/content-script-context';
 import { type ImportButton, mountImportButton } from './button';
 import './style.css';
 
-/** How often to check on a game that's still being played, so the button turns up when it ends. */
-const LIVE_RECHECK_MS = 30_000;
+/** How long the lobby button has to stay the same before a live match is checked again. */
+const SETTLE_MS = 2_000;
 
 /**
  * Adds the Import to Stratbase button to finished FACEIT match rooms: under the demo buttons
@@ -20,7 +21,8 @@ export default defineContentScript({
     let shownKey: string | null = null;
     /** Counts navigations, so work started for an earlier room stops. */
     let generation = 0;
-    let recheck: number | undefined;
+    /** Stops watching a live room for the end of its game. */
+    let stopWatching: (() => void) | null = null;
     // Where the page is going. On Chromium WXT reports a navigation before location changes.
     let url = location.href;
 
@@ -41,7 +43,8 @@ export default defineContentScript({
 
       shownKey = target?.key ?? null;
       const current = ++generation;
-      clearTimeout(recheck);
+      stopWatching?.();
+      stopWatching = null;
       ui?.remove();
       ui = null;
 
@@ -60,7 +63,11 @@ export default defineContentScript({
       }
 
       if (state === 'live') {
-        recheck = ctx.setTimeout(() => void showWhenFinished(target, current), LIVE_RECHECK_MS);
+        stopWatching = watchRoom(ctx, () => {
+          stopWatching?.();
+          stopWatching = null;
+          void showWhenFinished(target, current);
+        });
 
         return;
       }
@@ -85,6 +92,7 @@ export default defineContentScript({
       made.autoMount();
     }
 
+    ctx.onInvalidated(() => stopWatching?.());
     ctx.addEventListener(window, 'wxt:locationchange', (event) => {
       url = event.newUrl.href;
       void sync();
@@ -92,3 +100,49 @@ export default defineContentScript({
     await sync();
   },
 });
+
+/**
+ * Calls `onChange` once the overview's lobby button changes and settles, which it does when
+ * the game ends and FACEIT swaps it for "Watch demo", or when the player comes back to the
+ * tab. Only the change matters, not what the button says, so FACEIT's other languages work
+ * the same; the match API still decides whether the game is over. Returns a function that
+ * stops watching.
+ */
+function watchRoom(ctx: ContentScriptContext, onChange: () => void): () => void {
+  const buttonText = () => document.querySelector(BUTTON_ANCHORS.overview)?.textContent ?? null;
+  let seen = buttonText();
+  let settle: number | undefined;
+
+  // Waiting for the button to settle skips FACEIT's re-renders and ticking countdowns.
+  const changed = () => {
+    clearTimeout(settle);
+    settle = ctx.setTimeout(onChange, SETTLE_MS);
+  };
+
+  const observer = new MutationObserver(() => {
+    const text = buttonText();
+
+    if (text !== seen) {
+      seen = text;
+
+      if (text !== null) {
+        changed();
+      }
+    }
+  });
+
+  const onVisible = () => {
+    if (document.visibilityState === 'visible') {
+      changed();
+    }
+  };
+
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  document.addEventListener('visibilitychange', onVisible);
+
+  return () => {
+    observer.disconnect();
+    clearTimeout(settle);
+    document.removeEventListener('visibilitychange', onVisible);
+  };
+}
