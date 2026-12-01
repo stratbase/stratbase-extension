@@ -1,11 +1,21 @@
-import { type DownloadLinkRequest, type DownloadLinkResponse, type DownloadLinkResult, PAGE_MESSAGE_SOURCE } from '@/utils/faceit';
+import {
+  type DownloadLinkResult,
+  type MatchState,
+  matchStateFromPayload,
+  PAGE_MESSAGE_SOURCE,
+  type PageRequest,
+  type PageRequestKind,
+  type PageRequests,
+  type PageResponse,
+} from '@/utils/faceit';
 
 /**
  * Runs in FACEIT's own page (the MAIN world), so its requests carry the player's FACEIT
- * session and it can use the Cloudflare Turnstile FACEIT already loads. It does exactly what
- * FACEIT's "Download demo" button does: look up the match's demo, pass a Turnstile check
- * and ask FACEIT to sign a download link. The link is handed back to the content script,
- * which sends it to Stratbase. Nothing here talks to Stratbase.
+ * session and it can use the Cloudflare Turnstile FACEIT already loads. It reads a match's
+ * state for the content script, and does exactly what FACEIT's "Download demo" button does:
+ * look up the match's demo, pass a Turnstile check and ask FACEIT to sign a download link.
+ * The link is handed back to the content script, which sends it to Stratbase. Nothing here
+ * talks to Stratbase.
  *
  * This depends on FACEIT's private website API and will break when FACEIT changes it.
  */
@@ -17,32 +27,60 @@ const TURNSTILE_SCRIPT = 'https://challenges.cloudflare.com/turnstile/v0/api.js?
 export default defineContentScript({
   matches: ['https://www.faceit.com/*'],
   world: 'MAIN',
+  // Listening before the content script (document_idle) asks for the match's state on load.
+  runAt: 'document_start',
   main() {
-    window.addEventListener('message', async (event) => {
-      const data = event.data as Partial<DownloadLinkRequest> | null;
+    const answer: { [K in PageRequestKind]: (matchId: string) => Promise<PageRequests[K]> } = {
+      'download-link': (matchId) =>
+        downloadLink(matchId).catch((error: unknown): DownloadLinkResult => ({ status: 'error', error: error instanceof Error ? error.message : String(error) })),
+      'match-state': (matchId) => matchState(matchId).catch((): MatchState => 'unknown'),
+    };
 
-      if (event.source !== window || data?.source !== PAGE_MESSAGE_SOURCE || data.kind !== 'download-link:request' || !data.id || !data.matchId) {
+    window.addEventListener('message', async (event) => {
+      const data = event.data as Partial<PageRequest> | null;
+
+      if (event.source !== window || data?.source !== PAGE_MESSAGE_SOURCE || data.kind !== 'request' || !data.request || !Object.hasOwn(answer, data.request) || !data.id || !data.matchId) {
         return;
       }
 
-      const result = await downloadLink(data.matchId).catch(
-        (error: unknown): DownloadLinkResult => ({ status: 'error', error: error instanceof Error ? error.message : String(error) }),
-      );
+      const result = await answer[data.request](data.matchId);
 
-      window.postMessage({ source: PAGE_MESSAGE_SOURCE, kind: 'download-link:response', id: data.id, result } satisfies DownloadLinkResponse, location.origin);
+      window.postMessage({ source: PAGE_MESSAGE_SOURCE, kind: 'response', id: data.id, result } satisfies PageResponse, location.origin);
     });
   },
 });
 
-async function downloadLink(matchId: string): Promise<DownloadLinkResult> {
-  const matchResponse = await fetch(`/api/match/v2/match/${encodeURIComponent(matchId)}`, { credentials: 'include' });
+interface FaceitMatch {
+  state?: unknown;
+  status?: unknown;
+  demoURLs?: string[];
+}
 
-  if (!matchResponse.ok) {
-    return { status: 'error', error: `FACEIT couldn't find this match (HTTP ${matchResponse.status}).` };
+/** FACEIT's own view of the match, as its room page loads it. */
+async function fetchMatch(matchId: string): Promise<{ ok: true; match: FaceitMatch | undefined } | { ok: false; status: number }> {
+  const response = await fetch(`/api/match/v2/match/${encodeURIComponent(matchId)}`, { credentials: 'include' });
+
+  if (!response.ok) {
+    return { ok: false, status: response.status };
   }
 
-  const match = (await matchResponse.json()) as { payload?: { demoURLs?: string[] } };
-  const resourceUrl = match.payload?.demoURLs?.[0];
+  return { ok: true, match: ((await response.json()) as { payload?: FaceitMatch }).payload };
+}
+
+async function matchState(matchId: string): Promise<MatchState> {
+  const response = await fetchMatch(matchId);
+
+  return response.ok ? matchStateFromPayload(response.match) : 'unknown';
+}
+
+async function downloadLink(matchId: string): Promise<DownloadLinkResult> {
+  const response = await fetchMatch(matchId);
+
+  if (!response.ok) {
+    return { status: 'error', error: `FACEIT couldn't find this match (HTTP ${response.status}).` };
+  }
+
+  const resourceUrl = response.match?.demoURLs?.[0];
 
   if (!resourceUrl) {
     return { status: 'not-ready' };
