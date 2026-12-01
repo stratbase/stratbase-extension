@@ -5,6 +5,8 @@ import './style.css';
 
 /** How long the lobby button has to stay the same before a live match is checked again. */
 const SETTLE_MS = 2_000;
+/** The least time between two checks on one room, however often the button changes. */
+const MIN_CHECK_GAP_MS = 30_000;
 
 /**
  * Adds the Import to Stratbase button to finished FACEIT match rooms: under the demo buttons
@@ -55,6 +57,7 @@ export default defineContentScript({
 
     async function showWhenFinished(target: NonNullable<ReturnType<typeof where>>, current: number) {
       const { matchId, placement } = target;
+      const checkedAt = Date.now();
       const state = await requestMatchState(matchId);
 
       // The player may have moved on while FACEIT answered.
@@ -65,8 +68,9 @@ export default defineContentScript({
       if (state === 'live') {
         stopWatching = watchRoom(ctx, () => {
           stopWatching?.();
-          stopWatching = null;
-          void showWhenFinished(target, current);
+          // A change soon after the last check waits its turn, so a bug can't flood FACEIT.
+          const next = ctx.setTimeout(() => void showWhenFinished(target, current), Math.max(0, checkedAt + MIN_CHECK_GAP_MS - Date.now()));
+          stopWatching = () => clearTimeout(next);
         });
 
         return;
