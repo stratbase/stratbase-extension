@@ -3,7 +3,7 @@ import type { ContentScriptContext } from 'wxt/utils/content-script-context';
 import { type ImportButton, mountImportButton } from './button';
 import './style.css';
 
-/** How long the lobby button has to stay the same before a live match is checked again. */
+/** How long the room's anchor has to stay the same before a live match is checked again. */
 const SETTLE_MS = 2_000;
 /** The least time between two checks on one room, however often the button changes. */
 const MIN_CHECK_GAP_MS = 30_000;
@@ -59,7 +59,7 @@ export default defineContentScript({
       const { matchId, placement } = target;
       const checkedAt = Date.now();
       // Taken before asking, so the game ending while FACEIT answers still counts as a change.
-      const buttonBefore = lobbyButtonText();
+      const anchorBefore = anchorText(placement);
       const state = await requestMatchState(matchId);
 
       // The player may have moved on while FACEIT answered.
@@ -68,7 +68,7 @@ export default defineContentScript({
       }
 
       if (state === 'live' || state === 'unreachable') {
-        stopWatching = watchRoom(ctx, buttonBefore, () => {
+        stopWatching = watchRoom(ctx, placement, anchorBefore, () => {
           stopWatching?.();
           // A change soon after the last check waits its turn, so a bug can't flood FACEIT.
           const next = ctx.setTimeout(() => void showWhenFinished(target, current), Math.max(0, checkedAt + MIN_CHECK_GAP_MS - Date.now()));
@@ -108,13 +108,14 @@ export default defineContentScript({
 });
 
 /**
- * Calls `onChange` once the overview's lobby button differs from `seen`, its text when the
- * match was last checked, and settles, or when the player comes back to the tab. The button
- * changes when the game ends and FACEIT swaps it for "Watch demo". Only the change matters,
- * not what the button says, so FACEIT's other languages work the same; the match API still
+ * Calls `onChange` once the anchor the Import button goes on differs from `seen`, its text
+ * when the match was last checked, and settles, or when the player comes back to the tab.
+ * On the overview that's the lobby button, which FACEIT swaps for "Watch demo" when the
+ * game ends; FACEIT drawing the anchor after a failed check counts too. Only the change
+ * matters, not what it says, so FACEIT's other languages work the same; the match API still
  * decides whether the game is over. Returns a function that stops watching.
  */
-function watchRoom(ctx: ContentScriptContext, seen: string | null, onChange: () => void): () => void {
+function watchRoom(ctx: ContentScriptContext, placement: Placement, seen: string | null, onChange: () => void): () => void {
   let settle: number | undefined;
 
   // Waiting for the button to settle skips FACEIT's re-renders and ticking countdowns.
@@ -124,7 +125,7 @@ function watchRoom(ctx: ContentScriptContext, seen: string | null, onChange: () 
   };
 
   const check = () => {
-    const text = lobbyButtonText();
+    const text = anchorText(placement);
 
     if (text !== seen) {
       seen = text;
@@ -154,7 +155,7 @@ function watchRoom(ctx: ContentScriptContext, seen: string | null, onChange: () 
   };
 }
 
-/** The text of the overview's lobby button, or null when it isn't on the page. */
-function lobbyButtonText(): string | null {
-  return document.querySelector(BUTTON_ANCHORS.overview)?.textContent ?? null;
+/** The text of the anchor the Import button goes on, or null when it isn't on the page. */
+function anchorText(placement: Placement): string | null {
+  return document.querySelector(BUTTON_ANCHORS[placement])?.textContent ?? null;
 }
