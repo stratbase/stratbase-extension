@@ -40,11 +40,13 @@ export const BUTTON_ANCHORS: Record<Placement, string> = {
  * - finished: the game is over, so there's a demo to import, now or once FACEIT publishes it.
  * - live: check-in, veto, configuring or playing. It may finish while the room is open.
  * - cancelled: it will never have a demo.
- * - unknown: FACEIT didn't say. The button shows anyway, as it did before this check:
- *   Stratbase refuses unfinished matches itself, so a FACEIT change can't hide the button
- *   for good.
+ * - unknown: FACEIT answered without a state we know. The button shows anyway, as it did
+ *   before this check: Stratbase refuses unfinished matches itself, so a FACEIT change
+ *   can't hide the button for good.
+ * - unreachable: FACEIT didn't answer. The import needs the same answer, so the button
+ *   waits for the room to change and asks again.
  */
-export type MatchState = 'finished' | 'live' | 'cancelled' | 'unknown';
+export type MatchState = 'finished' | 'live' | 'cancelled' | 'unknown' | 'unreachable';
 
 /** FACEIT's room states that end without a demo. Every other state but FINISHED is still to play. */
 const CANCELLED_STATES = new Set(['CANCELLED', 'ABORTED']);
@@ -133,5 +135,5 @@ export function requestDownloadLink(matchId: string): Promise<DownloadLinkResult
 
 /** Asks the page script whether the match's game is over. */
 export function requestMatchState(matchId: string): Promise<MatchState> {
-  return askPage('match-state', matchId, 15_000, 'unknown');
+  return askPage('match-state', matchId, 15_000, 'unreachable');
 }

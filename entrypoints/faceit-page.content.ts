@@ -33,7 +33,7 @@ export default defineContentScript({
     const answer: { [K in PageRequestKind]: (matchId: string) => Promise<PageRequests[K]> } = {
       'download-link': (matchId) =>
         downloadLink(matchId).catch((error: unknown): DownloadLinkResult => ({ status: 'error', error: error instanceof Error ? error.message : String(error) })),
-      'match-state': (matchId) => matchState(matchId).catch((): MatchState => 'unknown'),
+      'match-state': (matchId) => matchState(matchId).catch((): MatchState => 'unreachable'),
     };
 
     window.addEventListener('message', async (event) => {
@@ -70,7 +70,7 @@ async function fetchMatch(matchId: string): Promise<{ ok: true; match: FaceitMat
 async function matchState(matchId: string): Promise<MatchState> {
   const response = await fetchMatch(matchId);
 
-  return response.ok ? matchStateFromPayload(response.match) : 'unknown';
+  return response.ok ? matchStateFromPayload(response.match) : 'unreachable';
 }
 
 async function downloadLink(matchId: string): Promise<DownloadLinkResult> {

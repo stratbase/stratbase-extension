@@ -58,6 +58,8 @@ export default defineContentScript({
     async function showWhenFinished(target: NonNullable<ReturnType<typeof where>>, current: number) {
       const { matchId, placement } = target;
       const checkedAt = Date.now();
+      // Taken before asking, so the game ending while FACEIT answers still counts as a change.
+      const buttonBefore = lobbyButtonText();
       const state = await requestMatchState(matchId);
 
       // The player may have moved on while FACEIT answered.
@@ -65,8 +67,8 @@ export default defineContentScript({
         return;
       }
 
-      if (state === 'live') {
-        stopWatching = watchRoom(ctx, () => {
+      if (state === 'live' || state === 'unreachable') {
+        stopWatching = watchRoom(ctx, buttonBefore, () => {
           stopWatching?.();
           // A change soon after the last check waits its turn, so a bug can't flood FACEIT.
           const next = ctx.setTimeout(() => void showWhenFinished(target, current), Math.max(0, checkedAt + MIN_CHECK_GAP_MS - Date.now()));
@@ -106,15 +108,13 @@ export default defineContentScript({
 });
 
 /**
- * Calls `onChange` once the overview's lobby button changes and settles, which it does when
- * the game ends and FACEIT swaps it for "Watch demo", or when the player comes back to the
- * tab. Only the change matters, not what the button says, so FACEIT's other languages work
- * the same; the match API still decides whether the game is over. Returns a function that
- * stops watching.
+ * Calls `onChange` once the overview's lobby button differs from `seen`, its text when the
+ * match was last checked, and settles, or when the player comes back to the tab. The button
+ * changes when the game ends and FACEIT swaps it for "Watch demo". Only the change matters,
+ * not what the button says, so FACEIT's other languages work the same; the match API still
+ * decides whether the game is over. Returns a function that stops watching.
  */
-function watchRoom(ctx: ContentScriptContext, onChange: () => void): () => void {
-  const buttonText = () => document.querySelector(BUTTON_ANCHORS.overview)?.textContent ?? null;
-  let seen = buttonText();
+function watchRoom(ctx: ContentScriptContext, seen: string | null, onChange: () => void): () => void {
   let settle: number | undefined;
 
   // Waiting for the button to settle skips FACEIT's re-renders and ticking countdowns.
@@ -123,8 +123,8 @@ function watchRoom(ctx: ContentScriptContext, onChange: () => void): () => void 
     settle = ctx.setTimeout(onChange, SETTLE_MS);
   };
 
-  const observer = new MutationObserver(() => {
-    const text = buttonText();
+  const check = () => {
+    const text = lobbyButtonText();
 
     if (text !== seen) {
       seen = text;
@@ -133,7 +133,9 @@ function watchRoom(ctx: ContentScriptContext, onChange: () => void): () => void 
         changed();
       }
     }
-  });
+  };
+
+  const observer = new MutationObserver(check);
 
   const onVisible = () => {
     if (document.visibilityState === 'visible') {
@@ -143,10 +145,16 @@ function watchRoom(ctx: ContentScriptContext, onChange: () => void): () => void 
 
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
   document.addEventListener('visibilitychange', onVisible);
+  check();
 
   return () => {
     observer.disconnect();
     clearTimeout(settle);
     document.removeEventListener('visibilitychange', onVisible);
   };
+}
+
+/** The text of the overview's lobby button, or null when it isn't on the page. */
+function lobbyButtonText(): string | null {
+  return document.querySelector(BUTTON_ANCHORS.overview)?.textContent ?? null;
 }
